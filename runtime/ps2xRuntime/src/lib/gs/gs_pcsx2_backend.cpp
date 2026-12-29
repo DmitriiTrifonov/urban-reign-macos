@@ -525,6 +525,11 @@ bool GSPcsx2Backend::EnsureOpen()
         {"PS2X_PCSX2_DITHERING", "dithering", nullptr},
         {"PS2X_PCSX2_BLENDING", "blending", nullptr},
         {"PS2X_PCSX2_TEXTURE_PRECACHE", "texture_precache", nullptr},
+        {"PS2X_PCSX2_GAME_FIXES", "game_fixes", nullptr},
+        {"PS2X_PCSX2_ALIGN_SPRITE", "align_sprite", nullptr},
+        {"PS2X_PCSX2_NATIVE_SCALING", "native_scaling", nullptr},
+        {"PS2X_PCSX2_HALF_PIXEL_OFFSET", "half_pixel_offset", nullptr},
+        {"PS2X_PCSX2_TEXTURE_INSIDE_RT", "texture_inside_rt", nullptr},
     };
     std::string options;
     for (const auto &option : kOptions)

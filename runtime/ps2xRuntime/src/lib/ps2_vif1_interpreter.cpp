@@ -62,7 +62,7 @@ namespace
                 payloadBytes = static_cast<uint64_t>(nloop) * nreg * 8ull;
                 payloadBytes = (payloadBytes + 15ull) & ~15ull;
             }
-            else if (flg == kGifFmtImage)
+            else if (flg == kGifFmtImage || flg == 3u) // IMAGE / IMAGE2
             {
                 payloadBytes = static_cast<uint64_t>(nloop) * 16ull;
                 const uint64_t availableBytes = sizeBytes - offset;
@@ -646,36 +646,9 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
             if (qwCount > 0)
             {
                 const bool directHl = (opcode == VIF_DIRECTHL);
-                uint32_t imageQw = 0u;
-                if (m_vif1PendingPath2ImageQwc != 0u)
-                {
-                    imageQw = std::min<uint32_t>(m_vif1PendingPath2ImageQwc, qwCount);
-                    std::vector<uint8_t> imagePacket(16u + static_cast<size_t>(imageQw) * 16u, 0u);
-                    const uint64_t imageTag =
-                        static_cast<uint64_t>(imageQw & 0x7FFFu) |
-                        ((m_vif1PendingPath2ImageQwc == imageQw) ? (1ull << 15) : 0ull) |
-                        (static_cast<uint64_t>(kGifFmtImage) << 58);
-                    std::memcpy(imagePacket.data(), &imageTag, sizeof(imageTag));
-                    std::memcpy(imagePacket.data() + 16u, data + pos, static_cast<size_t>(imageQw) * 16u);
-                    submitGifPacket(GifPathId::Path2, imagePacket.data(), static_cast<uint32_t>(imagePacket.size()), true, m_vif1PendingPath2DirectHl);
-                    m_vif1PendingPath2ImageQwc -= imageQw;
-                    if (m_vif1PendingPath2ImageQwc == 0u)
-                        m_vif1PendingPath2DirectHl = false;
-                }
-
-                if (imageQw < qwCount)
-                {
-                    const uint8_t *packets = data + pos + imageQw * 16u;
-                    const uint32_t packetBytes = (qwCount - imageQw) * 16u;
-                    submitGifPacket(GifPathId::Path2, packets, packetBytes, true, directHl);
-
-                    const uint32_t pendingImageQw = pendingGifImageQwc(packets, packetBytes);
-                    if (pendingImageQw != 0u)
-                    {
-                        m_vif1PendingPath2ImageQwc = pendingImageQw;
-                        m_vif1PendingPath2DirectHl = directHl;
-                    }
-                }
+                const uint8_t *packets = data + pos;
+                const uint32_t packetBytes = qwCount * 16u;
+                submitGifPacket(GifPathId::Path2, packets, packetBytes, true, directHl);
             }
 
             pos += qwCount * 16;

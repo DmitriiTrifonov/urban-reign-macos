@@ -3399,6 +3399,9 @@ void GSState::Transfer(const u8* mem, u32 size)
 						} while (path.StepReg() && size > 0 && path.reg != 0);
 					}
 
+					if (size == 0 || path.nloop == 0)
+						break;
+
 					// all data available? usually is
 
 					total = path.nloop * path.nreg;

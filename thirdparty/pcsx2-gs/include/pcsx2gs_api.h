@@ -31,6 +31,8 @@ typedef struct Pcsx2GsOpenParams
     //   tv_shader=0 none / 1 scanlines / 2 diagonal / 3 triangular / 4 wave / 5 Lottes CRT / 6 4xRGSS / 7 NxAGSS,
     //   present_filter=0 off / 1 smooth / 2 sharp, dithering=0 off / 1 scaled / 2 unscaled / 3 force 32 bit,
     //   blending=0..5 (minimum ... maximum),
+    //   game_fixes=yakuza (alignSprite 1, textureInsideRT 1, halfPixelOffset 4, nativeScaling 2, GSC_UrbanReign),
+    //   align_sprite=0/1, native_scaling=0..4, half_pixel_offset=0..5, texture_inside_rt=0..2,
     //   texture_dir=<folder holding replacements/> (HD textures, PCSX2's names and formats: PNG, DDS),
     //   texture_precache=0/1 (load all of them at start instead of as the game uses them)
     const char *options;

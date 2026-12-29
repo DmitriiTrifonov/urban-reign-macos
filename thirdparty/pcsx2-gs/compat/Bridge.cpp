@@ -49,11 +49,13 @@ namespace
 #endif
 #endif
 
-    // Urban Reign's entry in PCSX2's GameIndex.yaml (SLUS-21209): alignSprite 1, textureInsideRT 1,
-    // halfPixelOffset 4, nativeScaling 2, getSkipCount GSC_UrbanReign. PCSX2 applies them through its game database;
-    // here they are fixed.
-    void ApplyGameFixes(Pcsx2Config::GSOptions &options)
+    // PCSX2's GameIndex.yaml entry for Urban Reign / Yakuza (SLUS-21209, SLUS-213.48):
+    // alignSprite 1, textureInsideRT 1, halfPixelOffset 4, nativeScaling 2, getSkipCount GSC_UrbanReign.
+    // Enabled by the "game_fixes=yakuza" option (or "urban_reign") instead of being unconditional.
+    void ApplyGameFixes(Pcsx2Config::GSOptions &options, std::string_view game)
     {
+        if (game != "yakuza" && game != "urban_reign" && game != "urban-reign")
+            return;
         options.UserHacks_AlignSpriteX = true;
         options.UserHacks_TextureInsideRt = GSTextureInRtMode::InsideTargets;
         options.UserHacks_HalfPixelOffset = GSHalfPixelOffset::Native;
@@ -87,7 +89,9 @@ namespace
                 continue;
             }
             const auto clampU8 = [](int v, int lo, int hi) { return static_cast<u8>(std::clamp(v, lo, hi)); };
-            if (key == "fxaa")
+            if (key == "game_fixes")
+                ApplyGameFixes(options, text);
+            else if (key == "fxaa")
                 options.FXAA = value != 0;
             else if (key == "texture_filtering")
                 options.TextureFiltering = static_cast<BiFiltering>(std::clamp(value, 0, 3));
@@ -119,6 +123,16 @@ namespace
                 options.PrecacheTextureReplacements = value != 0;
             else if (key == "blending")
                 options.AccurateBlendingUnit = static_cast<AccBlendLevel>(std::clamp(value, 0, 5));
+            else if (key == "align_sprite")
+                options.UserHacks_AlignSpriteX = value != 0;
+            else if (key == "native_scaling")
+                options.UserHacks_NativeScaling = static_cast<GSNativeScaling>(
+                    std::clamp(value, 0, static_cast<int>(GSNativeScaling::MaxCount) - 1));
+            else if (key == "half_pixel_offset")
+                options.UserHacks_HalfPixelOffset = static_cast<GSHalfPixelOffset>(
+                    std::clamp(value, 0, static_cast<int>(GSHalfPixelOffset::MaxCount) - 1));
+            else if (key == "texture_inside_rt")
+                options.UserHacks_TextureInsideRt = static_cast<GSTextureInRtMode>(std::clamp(value, 0, 2));
         }
     }
 
@@ -155,7 +169,6 @@ namespace
         options.Renderer = kRenderer;
         options.UpscaleMultiplier = std::max(1.0f, params->scale);
         options.AspectRatio = params->stretch ? AspectRatioType::Stretch : AspectRatioType::R4_3;
-        ApplyGameFixes(options);
         ApplyOptions(options, params->options);
         EmuConfig.GS = options;
         // The presentation reads the current aspect ratio (PCSX2's VMManager copies it from GS.AspectRatio at boot);

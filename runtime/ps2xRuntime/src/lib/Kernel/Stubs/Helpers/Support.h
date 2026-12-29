@@ -1498,10 +1498,10 @@ namespace
 {
     struct GsGParam
     {
-        uint8_t interlace;
-        uint8_t omode;
-        uint8_t ffmode;
-        uint8_t version;
+        int16_t interlace;
+        int16_t omode;
+        int16_t ffmode;
+        int16_t version;
     };
 
     struct GsDispEnvMem
@@ -1583,6 +1583,27 @@ namespace
         GsClearMem clear1;
     };
 
+    struct GsLoadImageMem
+    {
+        GsGiftagMem giftag0;
+        GsRegPairMem bitbltbuf;
+        GsRegPairMem trxpos;
+        GsRegPairMem trxreg;
+        GsRegPairMem trxdir;
+        GsGiftagMem giftag1;
+    };
+
+    struct GsStoreImageMem
+    {
+        uint32_t vifcode[4];
+        GsGiftagMem giftag;
+        GsRegPairMem bitbltbuf;
+        GsRegPairMem trxpos;
+        GsRegPairMem trxreg;
+        GsRegPairMem finish;
+        GsRegPairMem trxdir;
+    };
+
     struct GsImageMem
     {
         uint16_t x;
@@ -1594,6 +1615,8 @@ namespace
         uint8_t psm;
     };
 
+    static_assert(sizeof(GsLoadImageMem) == 96, "GsLoadImageMem size mismatch");
+    static_assert(sizeof(GsStoreImageMem) == 112, "GsStoreImageMem size mismatch");
     static_assert(sizeof(GsImageMem) == 12, "GsImageMem size mismatch");
     static_assert(sizeof(GsDispEnvMem) == 40, "GsDispEnvMem size mismatch");
     static_assert(sizeof(GsGiftagMem) == 16, "GsGiftagMem size mismatch");
@@ -1669,7 +1692,7 @@ namespace
 
     static uint64_t makeTest(uint32_t ztest)
     {
-        if ((ztest & 0x3u) == 0u)
+        if (ztest == 0u)
         {
             return 0x30000ULL;
         }
@@ -1799,6 +1822,78 @@ namespace
         return decoded;
     }
 
+    static uint32_t gsImageTransferQwc(uint8_t psm, uint32_t w, uint32_t h)
+    {
+        const uint64_t pixels = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+        uint64_t bits = 0u;
+        switch (psm & 0x3Fu)
+        {
+        case 0x00u: // PSMCT32
+        case 0x30u: // PSMZ32
+            bits = pixels * 32ull;
+            break;
+        case 0x01u: // PSMCT24
+        case 0x31u: // PSMZ24
+            bits = pixels * 24ull;
+            break;
+        case 0x02u: // PSMCT16
+        case 0x0Au: // PSMCT16S
+        case 0x32u: // PSMZ16
+        case 0x3Au: // PSMZ16S
+            bits = pixels * 16ull;
+            break;
+        case 0x13u: // PSMT8
+        case 0x1Bu: // PSMT8H
+            bits = pixels * 8ull;
+            break;
+        case 0x14u: // PSMT4
+        case 0x24u: // PSMT4HL
+        case 0x2Cu: // PSMT4HH
+            bits = pixels * 4ull;
+            break;
+        default:
+            bits = pixels * 32ull;
+            break;
+        }
+        return static_cast<uint32_t>((bits + 127ull) / 128ull);
+    }
+
+    static bool readGsLoadImage(uint8_t *rdram, uint32_t addr, GsLoadImageMem &out)
+    {
+        const uint8_t *ptr = getConstMemPtr(rdram, addr);
+        if (!ptr)
+            return false;
+        std::memcpy(&out, ptr, sizeof(out));
+        return true;
+    }
+
+    static bool writeGsLoadImage(uint8_t *rdram, uint32_t addr, const GsLoadImageMem &img)
+    {
+        uint8_t *ptr = getMemPtr(rdram, addr);
+        if (!ptr)
+            return false;
+        std::memcpy(ptr, &img, sizeof(img));
+        return true;
+    }
+
+    static bool readGsStoreImage(uint8_t *rdram, uint32_t addr, GsStoreImageMem &out)
+    {
+        const uint8_t *ptr = getConstMemPtr(rdram, addr);
+        if (!ptr)
+            return false;
+        std::memcpy(&out, ptr, sizeof(out));
+        return true;
+    }
+
+    static bool writeGsStoreImage(uint8_t *rdram, uint32_t addr, const GsStoreImageMem &img)
+    {
+        uint8_t *ptr = getMemPtr(rdram, addr);
+        if (!ptr)
+            return false;
+        std::memcpy(ptr, &img, sizeof(img));
+        return true;
+    }
+
     static bool readGsImage(uint8_t *rdram, uint32_t addr, GsImageMem &out)
     {
         const uint8_t *ptr = getConstMemPtr(rdram, addr);
@@ -1817,15 +1912,11 @@ namespace
         return true;
     }
 
-    static bool writeGsDispEnv(uint8_t *rdram, uint32_t addr, uint64_t display, uint64_t dispfb)
+    static bool writeGsDispEnv(uint8_t *rdram, uint32_t addr, const GsDispEnvMem &env)
     {
         uint8_t *ptr = getMemPtr(rdram, addr);
         if (!ptr)
             return false;
-        GsDispEnvMem env{};
-        std::memcpy(&env, ptr, sizeof(env));
-        env.dispfb = dispfb;
-        env.display = display;
         std::memcpy(ptr, &env, sizeof(env));
         return true;
     }
@@ -1910,46 +2001,169 @@ namespace
         }
     }
 
-    static void seedGsDrawEnv1(GsDrawEnv1Mem &env,
-                               int32_t width,
-                               int32_t height,
-                               uint32_t fbp,
-                               uint32_t fbw,
-                               uint32_t psm,
-                               uint32_t zbp,
-                               uint32_t zpsm,
-                               uint32_t ztest,
-                               bool dthe)
+    // sceGszbufaddr (SLUS_213.48 0x102ac0): size/offset of the Z buffer in 8 KB pages.
+    // GParam at 0x1322a0 is four little-endian int16 fields:
+    //   +0 interlace, +2 omode, +4 ffmode, +6 GS version.
+    // The masked qword equals 1 only when interlace == 1 and ffmode == 0 (FIELD mode):
+    // then the framebuffer holds one full-height image and the Z buffer follows after it.
+    static int32_t gsZbufAddrValue(int32_t psm, int32_t w, int32_t h)
     {
-        env.frame1 = {makeFrame(fbp, fbw, psm, 0u), GS_REG_FRAME_1};
-        env.zbuf1 = {makeZbuf(zbp, zpsm, (ztest & 0x3u) == 0u), GS_REG_ZBUF_1};
-        env.xyoffset1 = {makeXYOffset(width, height), GS_REG_XYOFFSET_1};
-        env.scissor1 = {makeScissor(width, height), GS_REG_SCISSOR_1};
-        env.prmodecont = {1u, GS_REG_PRMODECONT};
-        env.colclamp = {1u, GS_REG_COLCLAMP};
-        env.dthe = {dthe ? 1u : 0u, GS_REG_DTHE};
-        env.test1 = {makeTest(ztest), GS_REG_TEST_1};
+        int32_t widthBlocks = (w + 63) >> 6;
+        if (w + 63 < 0)
+            widthBlocks = (w + 126) >> 6;
+
+        int32_t heightBlocks;
+        if ((psm & 2) != 0)
+        {
+            heightBlocks = (h + 63) >> 6;
+            if (h + 63 < 0)
+                heightBlocks = (h + 126) >> 6;
+        }
+        else
+        {
+            heightBlocks = (h + 31) >> 5;
+            if (h + 31 < 0)
+                heightBlocks = (h + 62) >> 5;
+        }
+
+        const uint32_t product = static_cast<uint32_t>(widthBlocks * heightBlocks);
+        const uint64_t gparamValue =
+            static_cast<uint64_t>(static_cast<uint16_t>(g_gparam.interlace)) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(g_gparam.omode)) << 16) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(g_gparam.ffmode)) << 32) |
+            (static_cast<uint64_t>(static_cast<uint16_t>(g_gparam.version)) << 48);
+        const bool singleBuffer = (gparamValue & 0x0000FFFF0000FFFFULL) == 1ULL;
+        const uint32_t shifted = singleBuffer ? (product << 16) : (product << 17);
+        return static_cast<int32_t>(shifted) >> 16;
     }
 
-    static void seedGsDrawEnv2(GsDrawEnv2Mem &env,
-                               int32_t width,
-                               int32_t height,
-                               uint32_t fbp,
-                               uint32_t fbw,
-                               uint32_t psm,
-                               uint32_t zbp,
-                               uint32_t zpsm,
-                               uint32_t ztest,
-                               bool dthe)
+    // sceGsSetDefDispEnv (SLUS_213.48 0x102688).
+    static void buildGsDispEnv(GsDispEnvMem &env,
+                               int32_t psm,
+                               int32_t w,
+                               int32_t h,
+                               int32_t dxArg,
+                               int32_t dyArg)
     {
-        env.frame2 = {makeFrame(fbp, fbw, psm, 0u), GS_REG_FRAME_2};
-        env.zbuf2 = {makeZbuf(zbp, zpsm, (ztest & 0x3u) == 0u), GS_REG_ZBUF_2};
-        env.xyoffset2 = {makeXYOffset(width, height), GS_REG_XYOFFSET_2};
-        env.scissor2 = {makeScissor(width, height), GS_REG_SCISSOR_2};
-        env.prmodecont = {1u, GS_REG_PRMODECONT};
-        env.colclamp = {1u, GS_REG_COLCLAMP};
-        env.dthe = {dthe ? 1u : 0u, GS_REG_DTHE};
-        env.test2 = {makeTest(ztest), GS_REG_TEST_2};
+        const int32_t w16 = static_cast<int16_t>(w);
+        const int32_t h16 = static_cast<int16_t>(h);
+        const int32_t dx16 = static_cast<int16_t>(dxArg);
+        const int32_t dy16 = static_cast<int16_t>(dyArg);
+        const int32_t omode = g_gparam.omode;
+        const int32_t interlace = g_gparam.interlace;
+        const int32_t ffmode = g_gparam.ffmode;
+
+        env.pmode = 0x66ULL;
+        if (interlace == 0)
+            env.smode2 = 2ULL;
+        else if (ffmode != 0)
+            env.smode2 = 3ULL;
+        else
+            env.smode2 = 1ULL;
+
+        const uint32_t fbw = static_cast<uint32_t>(((w16 + 63) >> 6) & 0x3F);
+        env.dispfb = makeDispFb(0u, fbw, static_cast<uint32_t>(psm) & 0xFu, 0u, 0u);
+        env.bgcolor = 0ULL;
+
+        // OSD screen offsets returned by the EE syscall 0x80 (zero for the default OSD config).
+        const int32_t offS0 = 0;
+        const int32_t offS1 = 0;
+        uint32_t dx = 0u;
+        uint32_t dy = 0u;
+        uint32_t magh = 0u;
+        const uint32_t magv = 0u;
+        uint32_t dw = 0u;
+        uint32_t dh = 0u;
+
+        if (omode == 0x50)
+        {
+            // 480p / VESA: 720-pixel virtual screen, MAGH = 1.
+            magh = 1u;
+            const int32_t diff = 720 - w16;
+            const int32_t evenDiff = (diff / 2) * 2; // truncate toward zero, as the SDK's sra pair does
+            dw = static_cast<uint32_t>(2 * w16 - 1);
+            dx = static_cast<uint32_t>(evenDiff + offS0 + dx16 * 2 + 232);
+            dy = static_cast<uint32_t>(dy16 + offS1 + 35);
+            dh = static_cast<uint32_t>(h16 - 1);
+        }
+        else
+        {
+            const bool pal = (omode == 3);
+            const int32_t baseDx = pal ? 656 : 636;
+            const int32_t q = (w16 != 0) ? ((w16 + 0x9FF) / w16) : 0;
+            magh = static_cast<uint32_t>(q - 1);
+            dw = static_cast<uint32_t>(q * w16 - 1);
+            dx = static_cast<uint32_t>(dx16 * q + offS0 + baseDx);
+            if (interlace == 1)
+            {
+                dy = static_cast<uint32_t>(dy16 + offS1 + (pal ? 72 : 50));
+                dh = static_cast<uint32_t>(ffmode != 0 ? (2 * h16 - 1) : (h16 - 1));
+            }
+            else
+            {
+                dy = static_cast<uint32_t>(dy16 + offS1 + (pal ? 36 : 25));
+                dh = static_cast<uint32_t>(h16 - 1);
+            }
+        }
+        env.display = makeDisplay(dx & 0xFFFu, dy & 0xFFFu, magh & 0xFu, magv, dw & 0xFFFu, dh & 0x7FFu);
+    }
+
+    static uint64_t makeGsDrawZbufValue(int32_t zbp, int32_t zpsm, int32_t ztest)
+    {
+        uint64_t value = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(zbp)));
+        value |= (static_cast<uint64_t>(static_cast<uint32_t>(zpsm) & 0xFu) << 24);
+        if (ztest == 0)
+            value |= (1ULL << 32);
+        return value;
+    }
+
+    // sceGsSetDefDrawEnv (SLUS_213.48 0x102b88).
+    static void seedGsDrawEnv1(GsDrawEnv1Mem &env,
+                               int32_t psm,
+                               int32_t w,
+                               int32_t h,
+                               int32_t ztest,
+                               int32_t zpsm)
+    {
+        const int32_t w16 = static_cast<int16_t>(w);
+        const int32_t h16 = static_cast<int16_t>(h);
+        const uint32_t fbw = static_cast<uint32_t>(((w16 + 63) >> 6) & 0x3F);
+        const uint64_t frame = (static_cast<uint64_t>(fbw) << 16) |
+                               (static_cast<uint64_t>(static_cast<uint32_t>(psm) & 0xFu) << 24);
+        const int32_t zbp = gsZbufAddrValue(static_cast<int16_t>(psm), w16, h16);
+        env.frame1 = {frame, GS_REG_FRAME_1};
+        env.zbuf1 = {makeGsDrawZbufValue(zbp, zpsm, static_cast<int16_t>(ztest)), GS_REG_ZBUF_1};
+        env.xyoffset1 = {makeXYOffset(w16, h16), GS_REG_XYOFFSET_1};
+        env.scissor1 = {makeScissor(w16, h16), GS_REG_SCISSOR_1};
+        env.prmodecont = {(env.prmodecont.value | 1ULL), GS_REG_PRMODECONT};
+        env.colclamp = {(env.colclamp.value | 1ULL), GS_REG_COLCLAMP};
+        env.dthe = {((env.dthe.value & ~1ULL) | ((psm & 2) != 0 ? 1ULL : 0ULL)), GS_REG_DTHE};
+        env.test1 = {makeTest(static_cast<uint32_t>(static_cast<int16_t>(ztest))), GS_REG_TEST_1};
+    }
+
+    // sceGsSetDefDrawEnv2 (SLUS_213.48 0x103f70).
+    static void seedGsDrawEnv2(GsDrawEnv2Mem &env,
+                               int32_t psm,
+                               int32_t w,
+                               int32_t h,
+                               int32_t ztest,
+                               int32_t zpsm)
+    {
+        const int32_t w16 = static_cast<int16_t>(w);
+        const int32_t h16 = static_cast<int16_t>(h);
+        // DrawEnv2 in the SDK shifts the already sign-extended width right by 6 (floor, no +63 rounding).
+        const uint32_t fbw = static_cast<uint32_t>((w16 >> 6) & 0x3F);
+        const uint64_t frame = (static_cast<uint64_t>(fbw) << 16) |
+                               (static_cast<uint64_t>(static_cast<uint32_t>(psm) & 0xFu) << 24);
+        const int32_t zbp = gsZbufAddrValue(static_cast<int16_t>(psm), w16, h16);
+        env.frame2 = {frame, GS_REG_FRAME_2};
+        env.zbuf2 = {makeGsDrawZbufValue(zbp, zpsm, static_cast<int16_t>(ztest)), GS_REG_ZBUF_2};
+        env.xyoffset2 = {makeXYOffset(w16, h16), GS_REG_XYOFFSET_2};
+        env.scissor2 = {makeScissor(w16, h16), GS_REG_SCISSOR_2};
+        env.prmodecont = {(env.prmodecont.value | 1ULL), GS_REG_PRMODECONT};
+        env.colclamp = {(env.colclamp.value | 1ULL), GS_REG_COLCLAMP};
+        env.dthe = {((env.dthe.value & ~1ULL) | ((psm & 2) != 0 ? 1ULL : 0ULL)), GS_REG_DTHE};
+        env.test2 = {makeTest(static_cast<uint32_t>(static_cast<int16_t>(ztest))), GS_REG_TEST_2};
     }
 
     static uint32_t writeGsGParamToScratch(PS2Runtime *runtime)
